@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1] - 2026-12-11
+
+### Patch
+
+- Notify on CRITICAL/HIGH findings even when the vulnerability policy fails the scan.
+- Support an Actions variable fallback for the Slack webhook.
+
 ## [1.1.0] - 2026-12-11
 
 ### Minor
