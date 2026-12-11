@@ -1,0 +1,109 @@
+name: Image security notification
+
+on:
+  workflow_call:
+    inputs:
+      image-ref:
+        required: true
+        type: string
+      slack-enabled:
+        required: true
+        type: boolean
+    secrets:
+      slack_webhook_url:
+        required: false
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    env:
+      SLACK_WEBHOOK_URL: ${{ secrets.slack_webhook_url }}
+    steps:
+      - name: Download findings
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: trivy-json
+      - name: Prepare notification
+        id: prepare
+        if: ${{ steps.download.outcome == 'success' }}
+        env:
+          IMAGE_REF: ${{ inputs.image-ref }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SLACK_ENABLED: ${{ inputs.slack-enabled }}
+        run: |
+          python3 - <<'PY'
+          import collections, json, os
+          with open("trivy.json", encoding="utf-8") as f:
+              report = json.load(f)
+          findings = [v for r in report.get("Results", []) for v in (r.get("Vulnerabilities") or []) if v.get("Severity") in ("CRITICAL", "HIGH")]
+          findings.sort(key=lambda v: (v["Severity"] != "CRITICAL", v.get("VulnerabilityID", "")))
+          counts = collections.Counter(v["Severity"] for v in findings)
+          print(f"Findings: CRITICAL={counts['CRITICAL']} HIGH={counts['HIGH']}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"alert-count={len(findings)}\n")
+          if not findings:
+              print("No CRITICAL/HIGH findings; Slack will not be notified.")
+              raise SystemExit(0)
+          def field(value):
+              return str(value or "-").replace("\n", " ").replace("\r", " ")[:200]
+          lines = [f"Security scan: {os.environ['GITHUB_REPOSITORY']}", f"Image: {os.environ['IMAGE_REF']}", f"CRITICAL: {counts['CRITICAL']}, HIGH: {counts['HIGH']}"]
+          for v in findings[:10]:
+              lines.append(f"{field(v.get('VulnerabilityID'))} {field(v.get('PkgName'))} {field(v.get('InstalledVersion'))} → {field(v.get('FixedVersion') or 'unfixed')}")
+          lines.append(os.environ["RUN_URL"])
+          payload = {"text": "\n".join(lines)}
+          with open("slack-payload.json", "w", encoding="utf-8") as f:
+              json.dump(payload, f, ensure_ascii=False)
+          if not os.environ["SLACK_WEBHOOK_URL"]:
+              print("Slack webhook is unset; notification is skipped.")
+              print("Slack payload preview (not sent): " + json.dumps(payload, ensure_ascii=False))
+          elif os.environ["SLACK_ENABLED"] != "true":
+              print("Slack alerts are disabled; notification is skipped.")
+          PY
+      - name: Notify Slack
+        id: slack
+        if: ${{ steps.prepare.outputs.alert-count != '' && steps.prepare.outputs.alert-count != '0' && env.SLACK_WEBHOOK_URL != '' && inputs.slack-enabled }}
+        run: |
+          python3 - <<'PY'
+          import os, urllib.error, urllib.request
+          with open("slack-payload.json", "rb") as f:
+              payload = f.read()
+          result = "failed"
+          try:
+              request = urllib.request.Request(os.environ["SLACK_WEBHOOK_URL"], data=payload, headers={"Content-Type": "application/json"}, method="POST")
+              with urllib.request.urlopen(request, timeout=15) as response:
+                  if 200 <= response.status < 300:
+                      result = "sent"
+                      print("Slack notification sent successfully.")
+                  else:
+                      print("::warning::Slack webhook returned a non-success response")
+          except (urllib.error.URLError, OSError, ValueError):
+              print("::warning::Slack webhook delivery failed")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"delivery={result}\n")
+          PY
+      - name: Summarize notification
+        if: ${{ always() }}
+        env:
+          DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
+          PREPARE_OUTCOME: ${{ steps.prepare.outcome }}
+          SLACK_OUTCOME: ${{ steps.slack.outcome }}
+          DELIVERY: ${{ steps.slack.outputs.delivery }}
+        run: |
+          {
+            echo "### Slack notification"
+            echo
+            echo "- Findings download: $DOWNLOAD_OUTCOME"
+            echo "- Notification preparation: $PREPARE_OUTCOME"
+            echo "- Notify Slack step: $SLACK_OUTCOME"
+            echo "- Delivery: ${DELIVERY:-not attempted}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$DOWNLOAD_OUTCOME" != success ]; then
+            echo "::error::Vulnerability report unavailable; notification could not be evaluated."
+            exit 1
+          fi
