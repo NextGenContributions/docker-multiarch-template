@@ -279,8 +279,8 @@ jobs:
           platforms: ${{ matrix.platform }}
           labels: ${{ needs.prepare.outputs.labels }}
           build-args: ${{ inputs.build-args }}
-          provenance: ${{ inputs.provenance }}
-          sbom: ${{ inputs.sbom }}
+          provenance: ${{ inputs.push && inputs.provenance || 'false' }}
+          sbom: ${{ inputs.push && inputs.sbom }}
           cache-from: type=gha,scope=${{ env.CACHE_SCOPE }}-${{ matrix.pair }}
           cache-to: type=gha,mode=max,scope=${{ env.CACHE_SCOPE }}-${{ matrix.pair }}
           # When not publishing, load into the runner so tests can run against it.
