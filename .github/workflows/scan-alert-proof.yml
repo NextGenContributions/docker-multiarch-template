@@ -2,7 +2,7 @@ name: Scan alert proof
 
 on:
   push:
-    branches: [fix/scan-alert-final-proof]
+    branches: [fix/scan-alert-final-clean-proof]
 
 permissions:
   contents: read
@@ -10,7 +10,7 @@ permissions:
   security-events: write
 
 jobs:
-  vulnerable:
+  clean:
     uses: ./.github/workflows/security-scan.yml
     with:
-      image-ref: ghcr.io/nextgencontributions/docker-multiarch-template@sha256:2234ea56d521ad66810779ec60a816faadcea0034a0b1a04d8a37be8eb8f4595
+      image-ref: hello-world:latest
