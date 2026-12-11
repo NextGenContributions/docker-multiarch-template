@@ -143,7 +143,7 @@ jobs:
           version: v0.77.0
           image-ref: ${{ inputs.image-ref }}
           format: cyclonedx
-          output: sbom.cdx.json
+          output: sbom.raw.cdx.json
       - name: Generate SPDX
         env:
           IMAGE_REF: ${{ inputs.image-ref }}
@@ -154,6 +154,7 @@ jobs:
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/cyclonedx" https://github.com/CycloneDX/cyclonedx-cli/releases/download/v0.33.1/cyclonedx-linux-x64
           echo 'bfc8b2538da86fe239bc53658bbb63c1c8c510a293c1e6891aa5bea5d3c58746  '"$RUNNER_TEMP/cyclonedx" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/cyclonedx"
+          "$RUNNER_TEMP/cyclonedx" convert --input-file sbom.raw.cdx.json --input-format json --output-file sbom.cdx.json --output-format json --output-version v1_6
           "$RUNNER_TEMP/cyclonedx" validate --input-file sbom.cdx.json --input-format json --input-version v1_6 --fail-on-errors
           python3 -m pip install --quiet --disable-pip-version-check 'spdx-tools==0.8.3'
           pyspdxtools -i sbom.spdx.json
@@ -201,10 +202,15 @@ jobs:
           IMAGE_REF: ${{ inputs.image-ref }}
         run: |
           set -euo pipefail
-          trivy image --scanners crypto --format cyclonedx --output cbom.json "$IMAGE_REF"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cyclonedx" https://github.com/CycloneDX/cyclonedx-cli/releases/download/v0.33.1/cyclonedx-linux-x64
+          echo 'bfc8b2538da86fe239bc53658bbb63c1c8c510a293c1e6891aa5bea5d3c58746  '"$RUNNER_TEMP/cyclonedx" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/cyclonedx"
+          trivy image --scanners crypto --format cyclonedx --output cbom.raw.json "$IMAGE_REF"
+          "$RUNNER_TEMP/cyclonedx" convert --input-file cbom.raw.json --input-format json --output-file cbom.json --output-format json --output-version v1_6
+          "$RUNNER_TEMP/cyclonedx" convert --input-file packages.cdx.json --input-format json --output-file packages.16.json --output-format json --output-version v1_6
           python3 - <<'PY'
           import json, re
-          with open("packages.cdx.json", encoding="utf-8") as f:
+          with open("packages.16.json", encoding="utf-8") as f:
               packages = json.load(f)
           with open("cbom.json", encoding="utf-8") as f:
               cbom = json.load(f)
@@ -220,9 +226,6 @@ jobs:
       - name: Validate CBOM
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cyclonedx" https://github.com/CycloneDX/cyclonedx-cli/releases/download/v0.33.1/cyclonedx-linux-x64
-          echo 'bfc8b2538da86fe239bc53658bbb63c1c8c510a293c1e6891aa5bea5d3c58746  '"$RUNNER_TEMP/cyclonedx" | sha256sum -c -
-          chmod +x "$RUNNER_TEMP/cyclonedx"
           "$RUNNER_TEMP/cyclonedx" validate --input-file cbom.json --input-format json --input-version v1_6 --fail-on-errors
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
