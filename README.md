@@ -149,11 +149,13 @@ Call the scan after publishing, using the immutable manifest digest:
 SARIF goes to GitHub code scanning; the JSON report and the CycloneDX 1.6,
 SPDX JSON and CBOM artifacts are retained for 90 days. The job summary lists
 severity counts and up to ten findings. Slack alerts contain only CRITICAL and
-HIGH findings, and are sent only when the scan job succeeds. Webhook delivery
-failures are warnings. To silence alerts, omit the optional
-`slack_webhook_url` secret or set `slack-enabled: false`. Once repository
-secret administration is available, a caller can set `SLACK_WEBHOOK_URL` as a
-repository secret and map it as above; no webhook is configured by this template.
+HIGH findings, even when the policy fails the scan job. Webhook delivery
+failures are warnings. The mapped `slack_webhook_url` secret takes precedence
+over the caller repository's `SLACK_WEBHOOK_URL` Actions variable; if neither
+is set, delivery is skipped and a payload preview is logged. Set
+`slack-enabled: false` to disable delivery even when a webhook is configured.
+The notification job summary records the step conclusion and delivery result.
+No webhook is configured by this template.
 
 The CBOM uses Trivy's crypto scanner for detected certificates and keys, and
 adds recognized crypto library packages and versions from the software BOM.
