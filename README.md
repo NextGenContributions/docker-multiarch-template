@@ -160,7 +160,8 @@ adds recognized crypto library packages and versions from the software BOM.
 Those library entries remain software components: package names alone do not
 prove which algorithms are present or in use. Trivy does not exhaustively
 detect cryptography, and an image without detected crypto assets may have no
-`cryptoProperties` entries. BOMs are validated before upload. The scanner
+`cryptoProperties` entries. Trivy's CycloneDX 1.7 output is converted to 1.6;
+fields without a 1.6 representation are lost. BOMs are validated before upload. The scanner
 examines the runner's default architecture of a multi-platform manifest, not
 every architecture. Pull request and merge-group events fail closed; do not
 grant secrets or write permissions to untrusted pull request code.
@@ -198,6 +199,7 @@ jobs:
 | `bump` | `patch` | `patch`, `minor`, or `major`. |
 | `prerelease` | `false` | Create the next `-rc.N` for the bumped version. |
 | `commit-message` | `chore(release): v{version}` | Single-line message; `{version}` is replaced. |
+| `scan-exit-code` | `1` | Use `0` for report-only vulnerability scanning after publish. |
 
 The workflow also supports direct `workflow_dispatch` in this template. It
 selects the highest existing stable `vMAJOR.MINOR.PATCH` tag numerically,

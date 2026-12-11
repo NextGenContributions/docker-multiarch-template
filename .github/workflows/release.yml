@@ -12,6 +12,9 @@ on:
       commit-message:
         type: string
         default: 'chore(release): v{version}'
+      scan-exit-code:
+        type: string
+        default: '1'
     secrets:
       release_app_id:
         required: false
@@ -38,6 +41,10 @@ on:
       commit-message:
         type: string
         default: 'chore(release): v{version}'
+      scan-exit-code:
+        type: choice
+        options: ['1', '0']
+        default: '1'
 
 concurrency:
   group: release-${{ github.repository }}
@@ -173,5 +180,6 @@ jobs:
     uses: ./.github/workflows/security-scan.yml
     with:
       image-ref: ${{ format('{0}@{1}', needs.publish.outputs.image, needs.publish.outputs.digest) }}
+      exit-code: ${{ inputs.scan-exit-code }}
     secrets:
       slack_webhook_url: ${{ secrets.slack_webhook_url }}

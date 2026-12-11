@@ -215,13 +215,19 @@ jobs:
           with open("cbom.json", encoding="utf-8") as f:
               cbom = json.load(f)
           names = re.compile(r"^(openssl(?:-libs)?|libcrypto\d*|libssl\d*|nss(?:-softokn.*|-sysinit)?|gnutls(?:-libs)?|libgnutls.*|libgcrypt.*|libsodium.*|openssh.*|krb5.*|libkrb5.*)$", re.I)
+          # The CLI's 1.7-to-1.6 conversion can emit the invalid string "null"
+          # for an unspecified optional key state. Omit it rather than invent one.
+          for component in cbom.get("components", []):
+              material = component.get("cryptoProperties", {}).get("relatedCryptoMaterialProperties", {})
+              if material.get("state") == "null":
+                  del material["state"]
           # Package names alone do not prove which algorithms are present or used.
           existing = {c.get("bom-ref") for c in cbom.get("components", [])}
           selected = [c for c in packages.get("components", []) if names.fullmatch(c.get("name", "")) and c.get("bom-ref") not in existing]
           cbom.setdefault("components", []).extend(selected)
           with open("cbom.json", "w", encoding="utf-8") as f:
               json.dump(cbom, f, indent=2)
-          print(f"Crypto package inventory: {len(selected)}; detected cryptographic assets: {sum(c.get('type') == 'cryptographic-asset' for c in cbom['components'])}")
+          print(f"Crypto package inventory: {sum(bool(names.fullmatch(c.get('name', ''))) for c in cbom['components'])}; detected cryptographic assets: {sum(c.get('type') == 'cryptographic-asset' for c in cbom['components'])}")
           PY
       - name: Validate CBOM
         run: |
