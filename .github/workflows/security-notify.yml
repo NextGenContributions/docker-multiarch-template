@@ -70,7 +70,7 @@ jobs:
         if: ${{ steps.prepare.outputs.alert-count != '' && steps.prepare.outputs.alert-count != '0' && env.SLACK_WEBHOOK_URL != '' && inputs.slack-enabled }}
         run: |
           python3 - <<'PY'
-          import os, urllib.error, urllib.request
+          import http.client, os, urllib.error, urllib.request
           with open("slack-payload.json", "rb") as f:
               payload = f.read()
           result = "failed"
@@ -82,7 +82,7 @@ jobs:
                       print("Slack notification sent successfully.")
                   else:
                       print("::warning::Slack webhook returned a non-success response")
-          except (urllib.error.URLError, OSError, ValueError):
+          except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
               print("::warning::Slack webhook delivery failed")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
               f.write(f"delivery={result}\n")
