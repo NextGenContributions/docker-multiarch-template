@@ -155,7 +155,8 @@ over the caller repository's `SLACK_WEBHOOK_URL` Actions variable; if neither
 is set, delivery is skipped and a payload preview is logged. Set
 `slack-enabled: false` to disable delivery even when a webhook is configured.
 The notification job summary records the step conclusion and delivery result.
-No webhook is configured by this template.
+Actions variables are not encrypted secrets; use a secret if webhook
+confidentiality is required. No webhook is configured by this template.
 
 The CBOM uses Trivy's crypto scanner for detected certificates and keys, and
 adds recognized crypto library packages and versions from the software BOM.
