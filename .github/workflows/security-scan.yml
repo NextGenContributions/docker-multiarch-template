@@ -1,0 +1,283 @@
+name: Image security and bills of materials
+
+on:
+  workflow_call:
+    inputs:
+      image-ref:
+        description: Image tag or digest to scan
+        required: true
+        type: string
+      severity:
+        description: Comma-separated Trivy severities
+        type: string
+        default: CRITICAL,HIGH
+      exit-code:
+        description: '1 fails on selected findings, including unfixed; 0 reports only'
+        type: string
+        default: '1'
+      slack-enabled:
+        type: boolean
+        default: true
+      sbom-name:
+        type: string
+        default: sbom
+    secrets:
+      slack_webhook_url:
+        required: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    outputs:
+      alert-count: ${{ steps.summary.outputs.alert-count }}
+    steps:
+      - name: Validate request
+        env:
+          EVENT: ${{ github.event_name }}
+          IMAGE_REF: ${{ inputs.image-ref }}
+          EXIT_CODE: ${{ inputs.exit-code }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in pull_request*|merge_group) echo "::error::Untrusted events cannot run image scans"; exit 1;; esac
+          [ -n "$IMAGE_REF" ] || { echo "::error::image-ref is required"; exit 1; }
+          case "$EXIT_CODE" in 0|1) ;; *) echo "::error::exit-code must be 0 or 1"; exit 1;; esac
+      - name: Log in to GHCR
+        if: ${{ startsWith(inputs.image-ref, 'ghcr.io/') }}
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Scan SARIF
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          image-ref: ${{ inputs.image-ref }}
+          format: sarif
+          output: trivy.sarif
+          severity: ${{ inputs.severity }}
+          ignore-unfixed: false
+          exit-code: '0'
+      - name: Upload SARIF
+        uses: github/codeql-action/upload-sarif@5d4e8d1aca955e8d8589aabd499c5cae939e33c7 # v4.31.9
+        with:
+          sarif_file: trivy.sarif
+          category: image-security
+      - name: Scan JSON
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          skip-setup-trivy: true
+          image-ref: ${{ inputs.image-ref }}
+          format: json
+          output: trivy.json
+          severity: ${{ inputs.severity }}
+          ignore-unfixed: false
+          exit-code: '0'
+      - name: Summarize findings
+        id: summary
+        run: |
+          python3 - <<'PY'
+          import collections, json, os
+          with open("trivy.json", encoding="utf-8") as f:
+              report = json.load(f)
+          findings = [v for r in report.get("Results", []) for v in (r.get("Vulnerabilities") or [])]
+          counts = collections.Counter(v.get("Severity", "UNKNOWN") for v in findings)
+          critical_high = sum(counts[s] for s in ("CRITICAL", "HIGH"))
+          def cell(value):
+              return str(value or "-").replace("|", "\\|").replace("\n", " ")
+          findings.sort(key=lambda v: ({"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}.get(v.get("Severity"), 4), v.get("VulnerabilityID", "")))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write("### Image vulnerability scan\n\n| Severity | Count |\n| --- | ---: |\n")
+              for severity in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"):
+                  f.write(f"| {severity} | {counts[severity]} |\n")
+              f.write("\n| Severity | CVE | Package | Installed | Fixed |\n| --- | --- | --- | --- | --- |\n")
+              for v in findings[:10]:
+                  f.write("| " + " | ".join(cell(v.get(k)) for k in ("Severity", "VulnerabilityID", "PkgName", "InstalledVersion", "FixedVersion")) + " |\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"alert-count={critical_high}\nfinding-count={len(findings)}\n")
+          print(f"Findings: CRITICAL={counts['CRITICAL']} HIGH={counts['HIGH']} MEDIUM={counts['MEDIUM']} LOW={counts['LOW']} UNKNOWN={counts['UNKNOWN']}")
+          PY
+      - name: Upload vulnerability report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: trivy-json
+          path: trivy.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Enforce vulnerability policy
+        env:
+          EXIT_CODE: ${{ inputs.exit-code }}
+          COUNT: ${{ steps.summary.outputs.finding-count }}
+        run: |
+          if [ "$EXIT_CODE" = 1 ] && [ "$COUNT" -gt 0 ]; then
+            echo "::error::Image has $COUNT selected vulnerability findings"
+            exit 1
+          fi
+
+  sbom:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    steps:
+      - name: Reject untrusted events
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          case "$EVENT" in pull_request*|merge_group) echo "::error::Untrusted event"; exit 1;; esac
+      - name: Log in to GHCR
+        if: ${{ startsWith(inputs.image-ref, 'ghcr.io/') }}
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Generate CycloneDX
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          image-ref: ${{ inputs.image-ref }}
+          format: cyclonedx
+          output: sbom.raw.cdx.json
+      - name: Generate SPDX
+        env:
+          IMAGE_REF: ${{ inputs.image-ref }}
+        run: trivy image --format spdx-json --output sbom.spdx.json "$IMAGE_REF"
+      - name: Validate BOMs
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cyclonedx" https://github.com/CycloneDX/cyclonedx-cli/releases/download/v0.33.1/cyclonedx-linux-x64
+          echo 'bfc8b2538da86fe239bc53658bbb63c1c8c510a293c1e6891aa5bea5d3c58746  '"$RUNNER_TEMP/cyclonedx" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/cyclonedx"
+          "$RUNNER_TEMP/cyclonedx" convert --input-file sbom.raw.cdx.json --input-format json --output-file sbom.cdx.json --output-format json --output-version v1_6
+          "$RUNNER_TEMP/cyclonedx" validate --input-file sbom.cdx.json --input-format json --input-version v1_6 --fail-on-errors
+          python3 -m pip install --quiet --disable-pip-version-check 'spdx-tools==0.8.3'
+          pyspdxtools -i sbom.spdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ inputs.sbom-name }}-cyclonedx
+          path: sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 90
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ inputs.sbom-name }}-spdx
+          path: sbom.spdx.json
+          if-no-files-found: error
+          retention-days: 90
+
+  cbom:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    steps:
+      - name: Reject untrusted events
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          case "$EVENT" in pull_request*|merge_group) echo "::error::Untrusted event"; exit 1;; esac
+      - name: Log in to GHCR
+        if: ${{ startsWith(inputs.image-ref, 'ghcr.io/') }}
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          image-ref: ${{ inputs.image-ref }}
+          format: cyclonedx
+          output: packages.cdx.json
+      - name: Generate CBOM
+        env:
+          IMAGE_REF: ${{ inputs.image-ref }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cyclonedx" https://github.com/CycloneDX/cyclonedx-cli/releases/download/v0.33.1/cyclonedx-linux-x64
+          echo 'bfc8b2538da86fe239bc53658bbb63c1c8c510a293c1e6891aa5bea5d3c58746  '"$RUNNER_TEMP/cyclonedx" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/cyclonedx"
+          trivy image --scanners crypto --format cyclonedx --output cbom.raw.json "$IMAGE_REF"
+          "$RUNNER_TEMP/cyclonedx" convert --input-file cbom.raw.json --input-format json --output-file cbom.json --output-format json --output-version v1_6
+          "$RUNNER_TEMP/cyclonedx" convert --input-file packages.cdx.json --input-format json --output-file packages.16.json --output-format json --output-version v1_6
+          python3 - <<'PY'
+          import json, re
+          with open("packages.16.json", encoding="utf-8") as f:
+              packages = json.load(f)
+          with open("cbom.json", encoding="utf-8") as f:
+              cbom = json.load(f)
+          names = re.compile(r"^(openssl(?:-libs)?|libcrypto\d*|libssl\d*|nss(?:-softokn.*|-sysinit)?|gnutls(?:-libs)?|libgnutls.*|libgcrypt.*|libsodium.*|openssh.*|krb5.*|libkrb5.*)$", re.I)
+          # The CLI's 1.7-to-1.6 conversion can emit the invalid string "null"
+          # for an unspecified optional key state. Omit it rather than invent one.
+          for component in cbom.get("components", []):
+              material = component.get("cryptoProperties", {}).get("relatedCryptoMaterialProperties", {})
+              if material.get("state") == "null":
+                  del material["state"]
+          # Package names alone do not prove which algorithms are present or used.
+          existing = {c.get("bom-ref") for c in cbom.get("components", [])}
+          selected = [c for c in packages.get("components", []) if names.fullmatch(c.get("name", "")) and c.get("bom-ref") not in existing]
+          cbom.setdefault("components", []).extend(selected)
+          with open("cbom.json", "w", encoding="utf-8") as f:
+              json.dump(cbom, f, indent=2)
+          print(f"Crypto package inventory: {sum(bool(names.fullmatch(c.get('name', ''))) for c in cbom['components'])}; detected cryptographic assets: {sum(c.get('type') == 'cryptographic-asset' for c in cbom['components'])}")
+          PY
+      - name: Validate CBOM
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/cyclonedx" validate --input-file cbom.json --input-format json --input-version v1_6 --fail-on-errors
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ inputs.sbom-name }}-cbom
+          path: cbom.json
+          if-no-files-found: error
+          retention-days: 90
+
+  notify:
+    needs: [scan]
+    if: ${{ always() && needs.scan.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    env:
+      SLACK_WEBHOOK_URL: ${{ secrets.slack_webhook_url }}
+    steps:
+      - name: Download findings
+        if: ${{ env.SLACK_WEBHOOK_URL != '' && inputs.slack-enabled && needs.scan.outputs.alert-count != '0' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: trivy-json
+      - name: Notify Slack
+        if: ${{ env.SLACK_WEBHOOK_URL != '' && inputs.slack-enabled && needs.scan.outputs.alert-count != '0' }}
+        env:
+          IMAGE_REF: ${{ inputs.image-ref }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import collections, json, os, urllib.error, urllib.request
+          with open("trivy.json", encoding="utf-8") as f:
+              report = json.load(f)
+          findings = [v for r in report.get("Results", []) for v in (r.get("Vulnerabilities") or []) if v.get("Severity") in ("CRITICAL", "HIGH")]
+          findings.sort(key=lambda v: (v["Severity"] != "CRITICAL", v.get("VulnerabilityID", "")))
+          counts = collections.Counter(v["Severity"] for v in findings)
+          lines = [f"Security scan: {os.environ['GITHUB_REPOSITORY']}", f"Image: {os.environ['IMAGE_REF']}", f"CRITICAL: {counts['CRITICAL']}, HIGH: {counts['HIGH']}"]
+          for v in findings[:10]:
+              lines.append(f"{v.get('VulnerabilityID', '-')} {v.get('PkgName', '-')} {v.get('InstalledVersion', '-')} → {v.get('FixedVersion') or 'unfixed'}")
+          lines.append(os.environ["RUN_URL"])
+          request = urllib.request.Request(os.environ["SLACK_WEBHOOK_URL"], data=json.dumps({"text": "\n".join(lines)}).encode(), headers={"Content-Type": "application/json"}, method="POST")
+          try:
+              with urllib.request.urlopen(request, timeout=15) as response:
+                  if response.status != 200:
+                      print("::warning::Slack webhook returned a non-success response")
+          except (urllib.error.URLError, TimeoutError, ValueError):
+              print("::warning::Slack webhook delivery failed")
+          PY

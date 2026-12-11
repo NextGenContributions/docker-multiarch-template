@@ -42,3 +42,15 @@ jobs:
           || { echo "::error::image runs the wrong architecture"; exit 1; }
         docker run --rm "$IMAGE" | grep -F "IMAGE_ARCH baked at build time: ${EXPECTED_ARCH}" \
           || { echo "::error::TARGETARCH was not set correctly during build"; exit 1; }
+
+  security:
+    needs: docker
+    if: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
+    uses: ./.github/workflows/security-scan.yml
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    with:
+      image-ref: ${{ format('{0}@{1}', needs.docker.outputs.image, needs.docker.outputs.digest) }}
+      exit-code: '0'

@@ -30,6 +30,11 @@ on:
         type: string
         required: false
         default: '.'
+      ref:
+        description: 'Optional Git ref or SHA to build. Defaults to the triggering commit.'
+        type: string
+        required: false
+        default: ''
       platforms:
         description: 'Comma-separated platform list. arm64 goes to the arm runner, everything else to the amd64 runner.'
         type: string
@@ -137,6 +142,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
 
       # Registries require a lowercase repository path; GitHub organisations and
       # usernames may contain uppercase characters.
@@ -242,6 +249,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
 
       # push-by-digest needs a container driver, which setup-buildx provides.
       - name: Set up Docker Buildx
@@ -270,8 +279,8 @@ jobs:
           platforms: ${{ matrix.platform }}
           labels: ${{ needs.prepare.outputs.labels }}
           build-args: ${{ inputs.build-args }}
-          provenance: ${{ inputs.provenance }}
-          sbom: ${{ inputs.sbom }}
+          provenance: ${{ inputs.push && inputs.provenance || 'false' }}
+          sbom: ${{ inputs.push && inputs.sbom }}
           cache-from: type=gha,scope=${{ env.CACHE_SCOPE }}-${{ matrix.pair }}
           cache-to: type=gha,mode=max,scope=${{ env.CACHE_SCOPE }}-${{ matrix.pair }}
           # When not publishing, load into the runner so tests can run against it.
@@ -387,7 +396,9 @@ jobs:
           docker buildx imagetools create "${args[@]}" "${sources[@]}"
 
           # The digest of the manifest list itself, i.e. what a caller pulls.
-          printf 'digest=%s\n' "$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest}}' | jq -r '.digest')" >> "$GITHUB_OUTPUT"
+          first_tag="${TAGS%% *}"
+          digest="$(docker buildx imagetools inspect "$first_tag" --format '{{json .Manifest}}' | jq -er '.digest')"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
 
       # Hard gate: a merge that silently produced a single-platform image is a
       # regression, so assert every requested platform is present.
@@ -425,6 +436,6 @@ jobs:
             echo "| Source | \`${{ github.repository }}@${{ github.sha }}\` |"
             echo
             echo '```'
-            printf '%s\n' $TAGS
+            tr ' ' '\n' <<< "$TAGS"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

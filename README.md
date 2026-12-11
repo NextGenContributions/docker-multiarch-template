@@ -100,6 +100,7 @@ to QEMU, which the workflow handles automatically via `setup-qemu-action`).
 | `image` | `ghcr.io/<calling repo>` | Lowercase-normalised for you. Do not include a tag. |
 | `dockerfile` | `Dockerfile` | Path relative to the repo root. |
 | `context` | `.` | Build context. |
+| `ref` | triggering commit | Git ref or SHA to build from the calling repository. |
 | `platforms` | `linux/amd64,linux/arm64` | `arm64` → arm runner, everything else → amd64 runner. Non-native platforms get QEMU automatically. |
 | `registry` | `ghcr.io` | Registry for `docker/login-action`. Empty string skips login. |
 | `push` | `true` | `false` builds and loads locally only (use on PRs). |
@@ -116,6 +117,110 @@ to QEMU, which the workflow handles automatically via `setup-qemu-action`).
 
 Outputs: `image`, `tags`, `version` (metadata JSON), `digest` (merged manifest
 list digest).
+
+## Reusable image security scan
+
+Call the scan after publishing, using the immutable manifest digest:
+
+```yaml
+  security:
+    needs: publish
+    if: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
+    uses: NextGenContributions/docker-multiarch-template/.github/workflows/security-scan.yml@v1
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    with:
+      image-ref: ${{ format('{0}@{1}', needs.publish.outputs.image, needs.publish.outputs.digest) }}
+      exit-code: '0' # report only; omit to enforce the default policy
+    secrets:
+      slack_webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
+```
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `image-ref` | required | Image tag or digest, including registry. |
+| `severity` | `CRITICAL,HIGH` | Trivy severity filter. |
+| `exit-code` | `1` | Fail on any selected finding, **including unfixed**; `0` reports without failing. |
+| `slack-enabled` | `true` | Set `false` to disable alerts. |
+| `sbom-name` | `sbom` | Prefix for the BOM artifact names. |
+
+SARIF goes to GitHub code scanning; the JSON report and the CycloneDX 1.6,
+SPDX JSON and CBOM artifacts are retained for 90 days. The job summary lists
+severity counts and up to ten findings. Slack alerts contain only CRITICAL and
+HIGH findings, and are sent only when the scan job succeeds. Webhook delivery
+failures are warnings. To silence alerts, omit the optional
+`slack_webhook_url` secret or set `slack-enabled: false`. Once repository
+secret administration is available, a caller can set `SLACK_WEBHOOK_URL` as a
+repository secret and map it as above; no webhook is configured by this template.
+
+The CBOM uses Trivy's crypto scanner for detected certificates and keys, and
+adds recognized crypto library packages and versions from the software BOM.
+Those library entries remain software components: package names alone do not
+prove which algorithms are present or in use. Trivy does not exhaustively
+detect cryptography, and an image without detected crypto assets may have no
+`cryptoProperties` entries. Trivy's CycloneDX 1.7 output is converted to 1.6;
+fields without a 1.6 representation are lost. BOMs are validated before upload. The scanner
+examines the runner's default architecture of a multi-platform manifest, not
+every architecture. Pull request and merge-group events fail closed; do not
+grant secrets or write permissions to untrusted pull request code.
+
+## Reusable SemVer release
+
+```yaml
+name: release
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      prerelease:
+        type: boolean
+        default: false
+jobs:
+  release:
+    uses: NextGenContributions/docker-multiarch-template/.github/workflows/release.yml@v1
+    permissions:
+      contents: write
+      packages: write
+      security-events: write
+    with:
+      bump: ${{ inputs.bump }}
+      prerelease: ${{ inputs.prerelease }}
+    secrets:
+      slack_webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
+```
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `bump` | `patch` | `patch`, `minor`, or `major`. |
+| `prerelease` | `false` | Create the next `-rc.N` for the bumped version. |
+| `commit-message` | `chore(release): v{version}` | Single-line message; `{version}` is replaced. |
+| `scan-exit-code` | `1` | Use `0` for report-only vulnerability scanning after publish. |
+
+The workflow also supports direct `workflow_dispatch` in this template. It
+selects the highest existing stable `vMAJOR.MINOR.PATCH` tag numerically,
+starting at `0.0.0` if none exists. It commits `VERSION` and a Keep-a-Changelog
+entry listing commit subjects since that tag, creates an annotated tag, and
+atomically pushes both branch and tag. Outputs are `version` (without `v`),
+`tag`, and release commit `sha`. A prerelease advances `rc.N` against the same
+stable base; the eventual stable release uses that base and bump. The branch
+must still be at the triggering SHA. A pre-existing `CHANGELOG.md` must begin
+with `# Changelog`.
+
+Policy: `patch` is a routine security update, `minor` a component upgrade, and
+`major` a rare breaking change. The release commit is built by SHA, published
+under its version, and scanned in the **same run**. GitHub does not start
+tag-triggered workflows for tags pushed with `GITHUB_TOKEN`, so no second run
+is needed. Optionally map both `release_app_id` and `release_app_private_key`
+to an installed GitHub App with contents write permission; its token is used
+for the push and can trigger tag workflows too. Such tag workflows may publish
+again, so configure them to avoid duplicate work. The workflow requires a
+trusted branch event, not a pull request or merge group. The caller must grant
+the permissions shown above, and can pass `slack_webhook_url` as for scanning.
 
 ### Testing before publishing
 

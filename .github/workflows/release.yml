@@ -1,0 +1,185 @@
+name: Release image
+
+on:
+  workflow_call:
+    inputs:
+      bump:
+        type: string
+        default: patch
+      prerelease:
+        type: boolean
+        default: false
+      commit-message:
+        type: string
+        default: 'chore(release): v{version}'
+      scan-exit-code:
+        type: string
+        default: '1'
+    secrets:
+      release_app_id:
+        required: false
+      release_app_private_key:
+        required: false
+      slack_webhook_url:
+        required: false
+    outputs:
+      version:
+        value: ${{ jobs.release.outputs.version }}
+      tag:
+        value: ${{ jobs.release.outputs.tag }}
+      sha:
+        value: ${{ jobs.release.outputs.sha }}
+  workflow_dispatch:
+    inputs:
+      bump:
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      prerelease:
+        type: boolean
+        default: false
+      commit-message:
+        type: string
+        default: 'chore(release): v{version}'
+      scan-exit-code:
+        type: choice
+        options: ['1', '0']
+        default: '1'
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
+      sha: ${{ steps.release.outputs.sha }}
+    steps:
+      - name: Validate release request
+        env:
+          BUMP: ${{ inputs.bump }}
+          APP_ID: ${{ secrets.release_app_id }}
+          APP_KEY: ${{ secrets.release_app_private_key }}
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF" in refs/heads/*) ;; *) echo "::error::Release requires a branch ref"; exit 1;; esac
+          case "$GITHUB_EVENT_NAME" in pull_request*|merge_group) echo "::error::Untrusted event"; exit 1;; esac
+          case "$BUMP" in patch|minor|major) ;; *) echo "::error::Invalid bump"; exit 1;; esac
+          if { [ -n "$APP_ID" ] && [ -z "$APP_KEY" ]; } || { [ -z "$APP_ID" ] && [ -n "$APP_KEY" ]; }; then
+            echo "::error::Both release app secrets must be set together"
+            exit 1
+          fi
+      - name: Create app token
+        id: app
+        if: ${{ env.APP_ID != '' && env.APP_KEY != '' }}
+        env:
+          APP_ID: ${{ secrets.release_app_id }}
+          APP_KEY: ${{ secrets.release_app_private_key }}
+        uses: actions/create-github-app-token@29824e69f54612133e76f7eaac726eef6c875baf # v2.2.1
+        with:
+          app-id: ${{ env.APP_ID }}
+          private-key: ${{ env.APP_KEY }}
+      - name: Checkout branch and tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token || github.token }}
+      - name: Commit and tag release
+        id: release
+        env:
+          BUMP: ${{ inputs.bump }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          COMMIT_MESSAGE: ${{ inputs.commit-message }}
+        run: |
+          set -euo pipefail
+          if [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
+            echo "::error::Branch advanced since this run was triggered; retry from its current head"
+            exit 1
+          fi
+          git config user.name "$GITHUB_ACTOR"
+          git config user.email "${GITHUB_ACTOR}@users.noreply.github.com"
+          python3 - <<'PY'
+          import datetime, os, re, subprocess
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True).strip()
+
+          tags = git("tag", "--list").splitlines()
+          stable = []
+          for tag in tags:
+              match = re.fullmatch(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", tag)
+              if match:
+                  stable.append((tuple(map(int, match.groups())), tag))
+          base, previous = max(stable, default=((0, 0, 0), ""))
+          major, minor, patch = base
+          bump = os.environ["BUMP"]
+          if bump == "major":
+              major, minor, patch = major + 1, 0, 0
+          elif bump == "minor":
+              minor, patch = minor + 1, 0
+          else:
+              patch += 1
+          version = f"{major}.{minor}.{patch}"
+          if os.environ["PRERELEASE"] == "true":
+              pattern = re.compile(rf"v{re.escape(version)}-rc\.(0|[1-9]\d*)")
+              numbers = [int(m.group(1)) for t in tags if (m := pattern.fullmatch(t))]
+              version += f"-rc.{max(numbers, default=0) + 1}"
+          tag = "v" + version
+          if tag in tags:
+              raise SystemExit(f"Tag already exists: {tag}")
+          commits = git("log", "--format=%s", f"{previous}..HEAD" if previous else "HEAD").splitlines()
+          entry = f"## [{version}] - {datetime.date.today().isoformat()}\n\n### {bump.capitalize()}\n\n"
+          entry += "".join(f"- {subject}\n" for subject in commits) or "- No commits since the previous release.\n"
+          path = "CHANGELOG.md"
+          if os.path.exists(path):
+              with open(path, encoding="utf-8") as f:
+                  old = f.read()
+              if not old.startswith("# Changelog\n"):
+                  raise SystemExit("CHANGELOG.md must start with '# Changelog'")
+              old = old[len("# Changelog\n"):].lstrip("\n")
+          else:
+              old = ""
+          with open(path, "w", encoding="utf-8") as f:
+              f.write("# Changelog\n\n" + entry + "\n" + old)
+          with open("VERSION", "w", encoding="utf-8") as f:
+              f.write(version + "\n")
+          message = os.environ["COMMIT_MESSAGE"].replace("{version}", version)
+          if not message.strip() or "\n" in message:
+              raise SystemExit("commit-message must be a nonempty single line")
+          subprocess.run(["git", "add", "--", "VERSION", "CHANGELOG.md"], check=True)
+          subprocess.run(["git", "commit", "-m", message], check=True)
+          subprocess.run(["git", "tag", "-a", tag, "-m", f"Release {tag}"], check=True)
+          sha = git("rev-parse", "HEAD")
+          subprocess.run(["git", "push", "--atomic", "origin", f"HEAD:{os.environ['GITHUB_REF']}", f"refs/tags/{tag}"], check=True)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"version={version}\ntag={tag}\nsha={sha}\n")
+          PY
+
+  publish:
+    needs: release
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker-publish.yml
+    with:
+      ref: ${{ needs.release.outputs.sha }}
+      tags: type=raw,value=${{ needs.release.outputs.version }}
+
+  security:
+    needs: [release, publish]
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    uses: ./.github/workflows/security-scan.yml
+    with:
+      image-ref: ${{ format('{0}@{1}', needs.publish.outputs.image, needs.publish.outputs.digest) }}
+      exit-code: ${{ inputs.scan-exit-code }}
+    secrets:
+      slack_webhook_url: ${{ secrets.slack_webhook_url }}
