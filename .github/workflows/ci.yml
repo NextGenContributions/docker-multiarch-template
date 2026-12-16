@@ -26,6 +26,8 @@ jobs:
       # `image` is omitted on purpose: it defaults to ghcr.io/<this repo>, so
       # the example keeps working if the repository is renamed or transferred.
       platforms: linux/amd64,linux/arm64
+      # Trial: run the egress firewall in audit mode on both build legs.
+      egress-firewall: true
       # Pull requests build and test but never publish.
       push: ${{ github.event_name != 'pull_request' }}
       tags: |

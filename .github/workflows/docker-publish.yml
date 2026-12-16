@@ -106,6 +106,16 @@ on:
         type: boolean
         required: false
         default: true
+      egress-firewall:
+        description: 'Run the harden-runner-ng egress firewall (see .github/egress-firewall.yaml) in every build job. Audit mode is recommended first; requires contents: read so the policy can be fetched before checkout.'
+        type: boolean
+        required: false
+        default: false
+      egress-firewall-policy:
+        description: 'Path to the egress firewall policy file in the caller repository.'
+        type: string
+        required: false
+        default: '.github/egress-firewall.yaml'
     outputs:
       image:
         description: 'Fully resolved lowercase image name without tag.'
@@ -247,6 +257,17 @@ jobs:
       PLATFORM_PAIR: ${{ matrix.pair }}
       CACHE_SCOPE: ${{ inputs.cache-scope || github.repository }}
     steps:
+      # Optional in-VM L7 egress firewall. Must run before checkout so every
+      # later step (including untrusted Dockerfile RUN lines) is covered.
+      # disable-docker stays false: the build jobs need the Docker daemon.
+      - name: Egress firewall
+        if: ${{ inputs.egress-firewall }}
+        uses: NextGenContributions/harden-runner-ng@6187bec889ee00c6c5d865fbc74fcdc7cac3ec1d
+        with:
+          policy-file: ${{ inputs.egress-firewall-policy }}
+          disable-docker: "false"
+          disable-sudo: "false"
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

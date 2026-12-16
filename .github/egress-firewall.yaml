@@ -1,0 +1,21 @@
+# Egress firewall policy for the docker-multiarch-template self-test - AUDIT MODE.
+#
+# The template's example image is built with docker buildx from alpine:3.22.
+# `mode: audit` records every request and marks anything outside the allow list
+# WOULDBLOCK without blocking, so the reusable workflow can be trialed safely.
+#
+# Note: buildkit runs inside a container driven by the root Docker daemon,
+# which is exempt from the in-VM proxy and iptables rules. This policy therefore
+# covers the runner process (checkout, metadata, registry login, direct pushes),
+# not the Dockerfile RUN lines. See harden-runner-ng docs/design-deviations.md.
+mode: audit
+
+allow:
+  # Docker Hub base image + metadata (agent-level traffic when not going
+  # through the daemon).
+  - registry-1.docker.io
+  - auth.docker.io
+  - production.cloudfront.docker.com
+  # GHCR: where this template's own example image is published.
+  - ghcr.io
+  - pkg-containers.githubusercontent.com
