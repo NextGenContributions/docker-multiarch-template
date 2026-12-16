@@ -347,7 +347,7 @@ jobs:
       # daemon, so both are locked down.
       - name: Egress firewall
         if: ${{ inputs.egress-firewall }}
-        uses: NextGenContributions/harden-runner-ng@6187bec889ee00c6c5d865fbc74fcdc7cac3ec1d
+        uses: NextGenContributions/harden-runner-ng@357ff9a03b58c4e1958aae5d483bd016cabbf05e
         with:
           policy-file: ${{ inputs.egress-firewall-policy }}
           disable-docker: "${{ inputs.remote-docker-builder && 'true' || 'false' }}"
