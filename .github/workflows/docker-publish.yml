@@ -262,7 +262,7 @@ jobs:
       # disable-docker stays false: the build jobs need the Docker daemon.
       - name: Egress firewall
         if: ${{ inputs.egress-firewall }}
-        uses: NextGenContributions/harden-runner-ng@f550e63805e57f439091d8fb09ea8521302462c1
+        uses: NextGenContributions/harden-runner-ng@e281f640a937980469e47cab8af4e4241595322b
         with:
           policy-file: ${{ inputs.egress-firewall-policy }}
           disable-docker: "false"
