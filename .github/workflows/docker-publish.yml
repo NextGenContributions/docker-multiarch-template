@@ -344,12 +344,16 @@ jobs:
       # Optional in-VM L7 egress firewall. Must run before checkout so every
       # later step (including untrusted Dockerfile RUN lines) is covered.
       # With a remote builder there is no need for sudo or a local Docker
-      # daemon, so both are locked down.
+      # daemon, so both are locked down. The Tailscale join and Docker context
+      # setup above must happen before the firewall replaces DNS and applies
+      # default-deny iptables, so with a remote builder we defer the whole
+      # setup to this step's main phase (defer-setup).
       - name: Egress firewall
         if: ${{ inputs.egress-firewall }}
-        uses: NextGenContributions/harden-runner-ng@357ff9a03b58c4e1958aae5d483bd016cabbf05e
+        uses: NextGenContributions/harden-runner-ng@2bd83ba3724deb4e18db0775ac1b13bf3d8854e5
         with:
           policy-file: ${{ inputs.egress-firewall-policy }}
+          defer-setup: "${{ inputs.remote-docker-builder && 'true' || 'false' }}"
           disable-docker: "${{ inputs.remote-docker-builder && 'true' || 'false' }}"
           disable-sudo: "${{ inputs.remote-docker-builder && 'true' || 'false' }}"
 
