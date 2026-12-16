@@ -116,6 +116,27 @@ on:
         type: string
         required: false
         default: '.github/egress-firewall.yaml'
+      remote-docker-builder:
+        description: 'Build on a remote Docker daemon reached over Tailscale with mTLS instead of the runner local daemon. Joins the tailnet before the egress firewall revokes sudo; requires the TS_AUTHKEY and DOCKER_* secrets. When enabled together with egress-firewall, the firewall also disables sudo and Docker on the runner.'
+        type: boolean
+        required: false
+        default: false
+    secrets:
+      TS_AUTHKEY:
+        description: 'Tailscale auth key for an ephemeral, preapproved runner node.'
+        required: false
+      DOCKER_BUILDER_IP:
+        description: 'Tailscale IPv4 address of the remote Docker builder.'
+        required: false
+      DOCKER_TLS_CA:
+        description: 'CA certificate (PEM) that signed the builder server certificate.'
+        required: false
+      DOCKER_TLS_CERT:
+        description: 'Client certificate (PEM) for mTLS to the remote Docker daemon.'
+        required: false
+      DOCKER_TLS_KEY:
+        description: 'Client private key (PEM) for mTLS to the remote Docker daemon.'
+        required: false
     outputs:
       image:
         description: 'Fully resolved lowercase image name without tag.'
@@ -257,16 +278,84 @@ jobs:
       PLATFORM_PAIR: ${{ matrix.pair }}
       CACHE_SCOPE: ${{ inputs.cache-scope || github.repository }}
     steps:
+      # The runner must join the tailnet and create the TLS Docker context
+      # before the egress firewall runs: joining needs sudo, and the firewall
+      # revokes sudo when the remote builder is in use.
+      - name: Join Tailscale
+        if: ${{ inputs.remote-docker-builder }}
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+          # No DNS or route changes: the builder is addressed through a
+          # /etc/hosts entry, so the firewall can own DNS later without
+          # breaking the tailnet connection.
+          args: --accept-dns=false
+
+      - name: Configure remote Docker builder
+        if: ${{ inputs.remote-docker-builder }}
+        env:
+          BUILDER_IP: ${{ secrets.DOCKER_BUILDER_IP }}
+          BUILDER_TLS_CA: ${{ secrets.DOCKER_TLS_CA }}
+          BUILDER_TLS_CERT: ${{ secrets.DOCKER_TLS_CERT }}
+          BUILDER_TLS_KEY: ${{ secrets.DOCKER_TLS_KEY }}
+        run: |
+          set -euo pipefail
+          for value in "$BUILDER_IP" "$BUILDER_TLS_CA" "$BUILDER_TLS_CERT" "$BUILDER_TLS_KEY"; do
+            if [ -z "$value" ]; then
+              echo "::error::remote-docker-builder is enabled but one of the TS_AUTHKEY/DOCKER_* secrets is empty"
+              exit 1
+            fi
+          done
+
+          # Match the server certificate SAN. /etc/hosts mapping keeps this
+          # independent of MagicDNS, which the egress firewall replaces.
+          echo "${BUILDER_IP} docker-builder" | sudo tee -a /etc/hosts >/dev/null
+
+          tls_dir="$RUNNER_TEMP/docker-tls"
+          mkdir -p "$tls_dir"
+          printf '%s\n' "$BUILDER_TLS_CA" > "$tls_dir/ca.pem"
+          printf '%s\n' "$BUILDER_TLS_CERT" > "$tls_dir/cert.pem"
+          printf '%s\n' "$BUILDER_TLS_KEY" > "$tls_dir/key.pem"
+          chmod 700 "$tls_dir"
+          chmod 600 "$tls_dir"/*.pem
+
+          # buildx refuses to create a builder while TLS is configured through
+          # DOCKER_HOST/DOCKER_TLS_VERIFY, so use a Docker context instead.
+          docker context create --docker \
+            "host=tcp://docker-builder:2376,ca=$tls_dir/ca.pem,cert=$tls_dir/cert.pem,key=$tls_dir/key.pem" \
+            docker-builder-tls
+
+          for attempt in $(seq 1 30); do
+            if DOCKER_CONTEXT=docker-builder-tls docker version --format '{{.Server.Version}}' >/dev/null 2>&1; then
+              break
+            fi
+            if [ "$attempt" -eq 30 ]; then
+              echo "::error::remote Docker builder not reachable over Tailscale"
+              exit 1
+            fi
+            sleep 2
+          done
+
+          {
+            echo "DOCKER_CONTEXT=docker-builder-tls"
+            echo "DOCKER_TLS_DIR=$tls_dir"
+          } >> "$GITHUB_ENV"
+
       # Optional in-VM L7 egress firewall. Must run before checkout so every
       # later step (including untrusted Dockerfile RUN lines) is covered.
-      # disable-docker stays false: the build jobs need the Docker daemon.
+      # With a remote builder there is no need for sudo or a local Docker
+      # daemon, so both are locked down. The Tailscale join and Docker context
+      # setup above must happen before the firewall replaces DNS and applies
+      # default-deny iptables, so with a remote builder we defer the whole
+      # setup to this step's main phase (defer-setup).
       - name: Egress firewall
         if: ${{ inputs.egress-firewall }}
-        uses: NextGenContributions/harden-runner-ng@6187bec889ee00c6c5d865fbc74fcdc7cac3ec1d
+        uses: NextGenContributions/harden-runner-ng@f321a11454ce64c64f1c4a03921851017cf2ffb2
         with:
           policy-file: ${{ inputs.egress-firewall-policy }}
-          disable-docker: "false"
-          disable-sudo: "false"
+          defer-setup: "${{ inputs.remote-docker-builder && 'true' || 'false' }}"
+          disable-docker: "${{ inputs.remote-docker-builder && 'true' || 'false' }}"
+          disable-sudo: "${{ inputs.remote-docker-builder && 'true' || 'false' }}"
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
