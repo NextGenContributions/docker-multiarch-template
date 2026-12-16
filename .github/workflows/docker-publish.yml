@@ -289,7 +289,7 @@ jobs:
           # No DNS or route changes: the builder is addressed through a
           # /etc/hosts entry, so the firewall can own DNS later without
           # breaking the tailnet connection.
-          args: --accept-routes=false --accept-dns=false
+          args: --accept-dns=false
 
       - name: Configure remote Docker builder
         if: ${{ inputs.remote-docker-builder }}
