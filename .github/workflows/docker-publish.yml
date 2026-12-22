@@ -139,6 +139,7 @@ jobs:
       labels: ${{ steps.meta.outputs.labels }}
       version: ${{ steps.meta.outputs.json }}
       matrix: ${{ steps.matrix.outputs.matrix }}
+      artifact_scope: ${{ steps.artifact_scope.outputs.scope }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -188,6 +189,19 @@ jobs:
 
       # Turn "linux/amd64,linux/arm64" into a build matrix that also carries the
       # runner label and the expected machine architecture for the test step.
+      # Artifact names cannot contain '/', so sanitize the scope (cache-scope or
+      # the caller repository) for use in digest artifact names shared by the
+      # build and merge jobs.
+      - name: Artifact scope
+        id: artifact_scope
+        env:
+          INPUT_SCOPE: ${{ inputs.cache-scope }}
+          DEFAULT_SCOPE: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          scope="${INPUT_SCOPE:-$DEFAULT_SCOPE}"
+          echo "scope=$(printf '%s' "$scope" | tr '/ ' '--' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
       - name: Build platform matrix
         id: matrix
         env:
@@ -330,7 +344,7 @@ jobs:
         if: ${{ inputs.push }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: digest-${{ inputs.cache-scope || github.repository }}-${{ matrix.pair }}
+          name: digest-${{ needs.prepare.outputs.artifact_scope }}-${{ matrix.pair }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
           retention-days: 1
@@ -352,7 +366,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: ${{ runner.temp }}/digests
-          pattern: digest-${{ inputs.cache-scope || github.repository }}-*
+          pattern: digest-${{ needs.prepare.outputs.artifact_scope }}-*
           merge-multiple: true
 
       - name: Set up Docker Buildx
