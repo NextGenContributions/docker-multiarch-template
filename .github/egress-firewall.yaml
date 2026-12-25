@@ -1,0 +1,29 @@
+# Egress firewall policy for the docker-multiarch-template self-test - AUDIT MODE.
+#
+# The template's example image is built with docker buildx from alpine:3.22.
+# `mode: audit` records every request and marks anything outside the allow list
+# WOULDBLOCK without blocking, so the reusable workflow can be trialed safely.
+#
+# Note: buildkit runs inside a container driven by the root Docker daemon on
+# the remote builder, which is outside the runner's in-VM proxy and iptables
+# rules. This policy covers runner-local requests; the Docker daemon connection
+# is allowed only as a Tailscale CIDR passthrough above.
+mode: audit
+
+# The remote Docker builder is reached directly on its Tailscale address, not
+# through the HTTP proxy. These CIDRs are exempted from the default-deny
+# egress firewall so the Docker CLI can reach the builder over the tailnet.
+x-proxy:
+  passthrough-hosts:
+    - 100.64.0.0/10
+    - fd7a:115c:a1e0::/48
+
+allow:
+  # Docker Hub base image + metadata (agent-level traffic when not going
+  # through the daemon).
+  - registry-1.docker.io
+  - auth.docker.io
+  - production.cloudfront.docker.com
+  # GHCR: where this template's own example image is published.
+  - ghcr.io
+  - pkg-containers.githubusercontent.com

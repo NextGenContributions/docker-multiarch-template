@@ -22,10 +22,16 @@ jobs:
     permissions:
       contents: read
       packages: write
+    secrets: inherit
     with:
       # `image` is omitted on purpose: it defaults to ghcr.io/<this repo>, so
       # the example keeps working if the repository is renamed or transferred.
       platforms: linux/amd64,linux/arm64
+      # Trial: run the egress firewall in audit mode on both build legs,
+      # and build on the remote Docker builder over Tailscale with sudo and
+      # the local Docker daemon disabled.
+      egress-firewall: true
+      remote-docker-builder: true
       # Pull requests build and test but never publish.
       push: ${{ github.event_name != 'pull_request' }}
       tags: |
